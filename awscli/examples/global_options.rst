@@ -74,3 +74,7 @@
   
   Enable AWS CLI v2 migration assistance. Prints warnings if the command would face a breaking change after swapping AWS CLI v1 for AWS CLI v2 in the current environment. Prints one warning for each breaking change detected.
   
+``--apn-id`` (string)
+  
+  An AWS Partner Network identifier (typically an AWS Marketplace product code) used for Partner Revenue Measurement (PRM) attribution. The value is appended to the User-Agent header of all requests as ``APN_1.1/pc_<value>$`` . Overrides the ``AWS_APN_ID`` environment variable and the ``apn_id`` setting in the shared config file. See `the PRM onboarding guide <https://docs.aws.amazon.com/PRM/latest/aws-prm-onboarding-guide/user-agent-string.html>`__ for the canonical format.
+  

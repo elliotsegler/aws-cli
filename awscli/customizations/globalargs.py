@@ -10,6 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
+import re
 import sys
 import os
 
@@ -38,6 +39,8 @@ def register_parse_global_args(cli):
                  unique_id='resolve-cli-connect-timeout')
     cli.register('top-level-args-parsed', detect_migration_breakage,
                  unique_id='detect-migration-breakage')
+    cli.register('session-initialized', resolve_apn_id,
+                 unique_id='resolve-apn-id')
 
 
 def resolve_types(parsed_args, **kwargs):
@@ -263,6 +266,36 @@ def warn_if_sigv2(
 def resolve_cli_read_timeout(parsed_args, session, **kwargs):
     arg_name = 'read_timeout'
     _resolve_timeout(session, parsed_args, arg_name)
+
+
+# Validation matches the AWS Marketplace product code grammar documented at
+# https://docs.aws.amazon.com/marketplace/latest/APIReference/API_marketplace-discovery_GetProduct.html
+# (1-255 characters, [\w\-]+).
+_APN_ID_PATTERN = re.compile(r'\A[\w\-]{1,255}\Z', re.ASCII)
+
+
+def resolve_apn_id(parsed_args, session, **kwargs):
+    apn_id = getattr(parsed_args, 'apn_id', None)
+    if apn_id is None:
+        apn_id = session.get_config_variable('user_agent_apn_id')
+    if not apn_id:
+        return
+    if not _APN_ID_PATTERN.match(apn_id):
+        raise ValueError(
+            "Bad value for --apn-id %r: must be 1-255 characters and may "
+            "only contain letters, digits, '_', and '-'." % apn_id
+        )
+    # Format defined by the AWS PRM onboarding guide:
+    # https://docs.aws.amazon.com/PRM/latest/aws-prm-onboarding-guide/user-agent-string.html
+    # The trailing '$' is a required end delimiter, not a regex anchor.
+    marker = 'APN_1.1/pc_%s$' % apn_id
+    existing = session.user_agent_extra or ''
+    if marker in existing.split():
+        return
+    session.user_agent_extra = (
+        '%s %s' % (existing, marker) if existing else marker
+    )
+
 
 def _resolve_timeout(session, parsed_args, arg_name):
     arg_value = getattr(parsed_args, arg_name, None)

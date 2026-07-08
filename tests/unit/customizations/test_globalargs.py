@@ -359,3 +359,132 @@ class TestGlobalArgsCustomization(unittest.TestCase):
             'endpoint rather than the global endpoint.',
             output.stderr.getvalue()
         )
+
+class TestResolveApnId(unittest.TestCase):
+    def _make_session(self, config_value=None, user_agent_extra=''):
+        session = mock.Mock()
+        session.get_config_variable.return_value = config_value
+        session.user_agent_extra = user_agent_extra
+        return session
+
+    def test_no_apn_id_leaves_user_agent_unchanged(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs()
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(session.user_agent_extra, 'botocore/1.0')
+
+    def test_cli_flag_appends_apn_marker(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='abc123')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(
+            session.user_agent_extra, 'botocore/1.0 APN_1.1/pc_abc123$'
+        )
+
+    def test_env_or_config_used_when_flag_missing(self):
+        # Falling back to session.get_config_variable covers both the
+        # AWS_APN_ID env var and the apn_id shared-config setting.
+        session = self._make_session(
+            config_value='abc123', user_agent_extra='botocore/1.0'
+        )
+        parsed_args = FakeParsedArgs()
+        globalargs.resolve_apn_id(parsed_args, session)
+        session.get_config_variable.assert_called_once_with(
+            'user_agent_apn_id'
+        )
+        self.assertEqual(
+            session.user_agent_extra, 'botocore/1.0 APN_1.1/pc_abc123$'
+        )
+
+    def test_cli_flag_overrides_env_and_config(self):
+        session = self._make_session(
+            config_value='from-config', user_agent_extra='botocore/1.0'
+        )
+        parsed_args = FakeParsedArgs(apn_id='from-flag')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(
+            session.user_agent_extra,
+            'botocore/1.0 APN_1.1/pc_from-flag$',
+        )
+        # Config lookup should not have been needed when the flag is set.
+        session.get_config_variable.assert_not_called()
+
+    def test_appends_when_user_agent_extra_is_empty(self):
+        session = self._make_session(user_agent_extra='')
+        parsed_args = FakeParsedArgs(apn_id='abc123')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(session.user_agent_extra, 'APN_1.1/pc_abc123$')
+
+    def test_appends_when_user_agent_extra_is_none(self):
+        session = self._make_session(user_agent_extra=None)
+        parsed_args = FakeParsedArgs(apn_id='abc123')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(session.user_agent_extra, 'APN_1.1/pc_abc123$')
+
+    def test_idempotent_when_marker_already_present(self):
+        session = self._make_session(
+            user_agent_extra='botocore/1.0 APN_1.1/pc_abc123$'
+        )
+        parsed_args = FakeParsedArgs(apn_id='abc123')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(
+            session.user_agent_extra, 'botocore/1.0 APN_1.1/pc_abc123$'
+        )
+
+    def test_empty_string_treated_as_unset(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(session.user_agent_extra, 'botocore/1.0')
+
+    def test_rejects_value_with_whitespace(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='bad value')
+        with self.assertRaises(ValueError):
+            globalargs.resolve_apn_id(parsed_args, session)
+
+    def test_rejects_value_with_special_chars(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='bad/value')
+        with self.assertRaises(ValueError):
+            globalargs.resolve_apn_id(parsed_args, session)
+
+    def test_rejects_value_with_dot(self):
+        # Marketplace product code grammar is [\w\-]+ — '.' is not allowed.
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='1.0')
+        with self.assertRaises(ValueError):
+            globalargs.resolve_apn_id(parsed_args, session)
+
+    def test_rejects_value_over_255_chars(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='a' * 256)
+        with self.assertRaises(ValueError):
+            globalargs.resolve_apn_id(parsed_args, session)
+
+    def test_accepts_max_length_value(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        long_id = 'a' * 255
+        parsed_args = FakeParsedArgs(apn_id=long_id)
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(
+            session.user_agent_extra,
+            'botocore/1.0 APN_1.1/pc_%s$' % long_id,
+        )
+
+    def test_accepts_dash_and_underscore(self):
+        session = self._make_session(user_agent_extra='botocore/1.0')
+        parsed_args = FakeParsedArgs(apn_id='Pc-1_test')
+        globalargs.resolve_apn_id(parsed_args, session)
+        self.assertEqual(
+            session.user_agent_extra,
+            'botocore/1.0 APN_1.1/pc_Pc-1_test$',
+        )
+
+    def test_handler_is_registered(self):
+        cli = mock.Mock()
+        globalargs.register_parse_global_args(cli)
+        registered = [
+            c.kwargs.get('unique_id') for c in cli.register.call_args_list
+        ]
+        self.assertIn('resolve-apn-id', registered)
